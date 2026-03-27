@@ -1,20 +1,172 @@
-# Introduction 
-TODO: Give a short introduction of your project. Let this section explain the objectives or the motivation behind this project. 
+# OCI Load Balancer Terraform Module (`oci-module-loadbalance`)
 
-# Getting Started
-TODO: Guide users through getting your code up and running on their own system. In this section you can talk about:
-1.	Installation process
-2.	Software dependencies
-3.	Latest releases
-4.	API references
+This Terraform module manages the creation and configuration of Load Balancers in Oracle Cloud Infrastructure (OCI).
 
-# Build and Test
-TODO: Describe and show how to build your code and run the tests. 
+It was designed with a flexible architecture based on **Feature Toggles**, allowing the infrastructure to be created in distinct (decoupled) stages. You can provision just the "shell" of the Load Balancer at first, and later use the same module to attach Backend Sets, Backends (Servers), and Listeners, without impacting existing resources.
 
-# Contribute
-TODO: Explain how other users and developers can contribute to make your code better. 
+## 🚀 How to Use: 
 
-If you want to learn more about creating good readme files then refer the following [guidelines](https://docs.microsoft.com/en-us/azure/devops/repos/git/create-a-readme?view=azure-devops). You can also seek inspiration from the below readme files:
-- [ASP.NET Core](https://github.com/aspnet/Home)
-- [Visual Studio Code](https://github.com/Microsoft/vscode)
-- [Chakra Core](https://github.com/Microsoft/ChakraCore)
+The recommended approach for using this module divides the deployment into two logical stages.
+
+### Load Balancer Provisioning
+In this phase, you only create the main Load Balancer resource. Since the `flexible` shape is hardcoded in the module, you only need to define the minimum and maximum bandwidth.
+
+```hcl
+module "oci_load_balancer" {
+  source = "path/to/oci-module-loadbalance"
+
+  # Feature Toggles (create_lb is true by default)
+  create_lb = true
+  
+  # Required Arguments
+  compartment_id                                        = "ocid1.compartment.oc1..example"
+  load_balancer_display_name                            = "my-prod-lb"
+  load_balancer_subnet_ids                              = ["ocid1.subnet.oc1..example1", "ocid1.subnet.oc1..example2"]
+  load_balancer_shape_details_minimum_bandwidth_in_mbps = 10
+  load_balancer_shape_details_maximum_bandwidth_in_mbps = 100
+
+  # Optional
+  is_private = false
+}
+```
+
+### Adding Routing (Backend Sets, Backends, and Listeners)
+Once the backend server is ready or the license is available, you make a new call to the module. This time, you toggle off the LB creation and pass the existing Load Balancer ID
+
+module "oci_lb_routing" {
+  source = "path/to/oci-module-loadbalance"
+
+  # Feature Toggles
+  create_lb          = false # Skips the main LB creation
+  create_backend_set = true
+  create_backend     = true
+  create_listener    = true
+
+  # Points to the created LB (or pass the OCID directly as a string)
+  load_balancer_id = module.oci_load_balancer.load_balancer_active_id
+
+  # Backend Set Configurations
+  backend_set_name                    = "bks-app-web"
+  backend_set_policy                  = "ROUND_ROBIN"
+  backend_set_health_checker_protocol = "HTTP"
+  backend_set_health_checker_port     = 80
+  backend_set_health_checker_url_path = "/health"
+
+  # Backend (Server) Configurations
+  backend_ip_address = "10.0.0.15"
+  backend_port       = 80
+
+  # Listener Configurations
+  listener_name     = "listener-http-80"
+  listener_port     = 80
+  listener_protocol = "HTTP"
+}
+
+## ⚙️ Input Arguments and Variables
+
+> **Note on Required Fields:** Due to the modular nature of this setup, all variables have `default = null` in the Terraform code. The "Status" column below reflects the **logical requirement** based on the Feature Toggles you activate.
+
+| Category | Argument | Status | Description |
+| :--- | :--- | :--- | :--- |
+| **Feature Toggle** | `create_lb` | Optional | Defines whether the Load Balancer should be created in this execution. Default: `true`. |
+| **Feature Toggle** | `create_backend_set` | Optional | Defines whether the Backend Set should be created. Default: `false`. |
+| **Feature Toggle** | `create_backend` | Optional | Defines whether the Backend (Server) should be created and attached. Default: `false`. |
+| **Feature Toggle** | `Notesener` | Optional | Defines whether the Listener should be created. Default: `false`. |
+| **Feature Toggle** | `create_certificate` | Optional | Defines whether the SSL Certificate should be created. Default: `false`. |
+| **Feature Toggle** | `load_balancer_id` | Required if `create_lb=false` | The OCID of the existing Load Balancer to which routing resources will be attached. |
+| **Load Balancer** | `compartment_id` | Required if `create_lb=true` | (Updatable) The OCID of the compartment where the LB will be created. |
+| **Load Balancer** | `load_balancer_display_name` | Required if `create_lb=true` | (Updatable) A user-friendly display name for the Load Balancer. |
+| **Load Balancer** | `load_balancer_subnet_ids` | Required if `create_lb=true` | List of subnet OCIDs (1 for regional, 2 for AD-specific) for the LB. |
+| **Load Balancer** | `load_balancer_shape_details_minimum_bandwidth_in_mbps` | Required if `create_lb=true` | (Updatable) Minimum bandwidth in Mbps (The *flexible* shape is hardcoded). |
+| **Load Balancer** | `load_balancer_shape_details_maximum_bandwidth_in_mbps` | Required if `create_lb=true` | (Updatable) Maximum bandwidth in Mbps. |
+| **Load Balancer** | `is_private` | Optional | Defines whether the LB will not have a public IP routable from the internet. Default: `false`. |
+| **Load Balancer** | `defined_tags` / `freeform_tags` | Optional | (Updatable) Complementary tags to the default tags generated by the module. |
+| **Load Balancer** | `network_security_group_ids` | Optional | (Updatable) List of NSG OCIDs to associate with the LB. |
+| **Load Balancer** | `load_balancer_reserved_ips_id` | Optional | OCID of a Reserved IP (Static) to attach to the LB upon creation. |
+| **Backend Set** | `backend_set_name` | Required if `create_backend_set=true` | The name of the Backend Set. |
+| **Backend Set** | `backend_set_policy` | Required if `create_backend_set=true` | (Updatable) Load balancing policy. Supported values: `ROUND_ROBIN`, `LEAST_CONNECTIONS`, `IP_HASH`. |
+| **Backend Set** | `backend_set_health_checker_protocol` | Required if `create_backend_set=true` | (Updatable) The protocol used for health checks (e.g., `HTTP`, `TCP`). |
+| **Backend Set** | `backend_set_health_checker_url_path` | Optional | (Updatable) The URL path (URI) to be validated by the Health Checker. |
+| **Backend** | `backend_ip_address` | Required if `create_backend=true` | The IP address of the server that will receive the traffic. |
+| **Backend** | `backend_port` | Required if `create_backend=true` | The communication port of the backend server. |
+| **Backend** | `backend_weight` | Optional | (Updatable) The load balancing weight of this specific backend. |
+| **Listener** | `listener_name` | Required if `Notesener=true` | A user-friendly name for the Listener. |
+| **Listener** | `listener_port` | Required if `Notesener=true` | The port on which the Listener will accept incoming traffic (e.g., `80`, `443`). |
+| **Listener** | `listener_protocol` | Required if `Notesener=true` | The protocol the Listener operates on (e.g., `HTTP`, `TCP`). |
+| **Listener** | `listener_ssl_configuration_certificate_name` | Optional | (Updatable) Name of the certificate to attach to the Listener to enable HTTPS. |
+| **Certificate** | `certificate_certificate_name` | Required if `create_certificate=true` | A user-friendly name for the SSL certificate bundle generated in OCI. |
+| **Certificate** | `certificate_public_certificate` | Optional | The contents of the public certificate (PEM). |
+| **Certificate** | `certificate_private_key` | Optional | The contents of the associated private key (PEM). |
+
+###
+
+🏷️ Automatic Tags and Drift Prevention
+This module automatically injects the following defined_tags through the locals.tf file:
+
+IT.resource = "Load Balancer"
+
+IT.deployedby = "backstage"
+
+IT.provider = "oci"
+
+IT.create_date = Date and time of the initial execution.
+
+* **Important:**  There is a lifecycle { ignore_changes = [defined_tags["IT.create_date"]] } block configured in the Load Balancer resource. This prevents Terraform from attempting to recreate the creation date in future pipeline executions (preventing perpetual drift).
+
+####
+📤 **Outputs and Continuous Integration**
+
+This module was designed to be resilient for CI/CD pipelines (such as Azure DevOps triggered via Backstage). Because resource creation is conditional (Day 1 vs Day 2), the module uses Terraform's try() function. This means that if you don't create a Listener in a given execution, the pipeline will not break; Terraform will simply return null for that value.
+
+### Main Available Outputs
+
+| Output | Description |
+| :--- | :--- |
+| `load_balancer_active_id` | **(Highly useful for pipelines)** Returns the OCID of the Load Balancer in use in the current execution, regardless of whether it was just created (Day 1) or if the ID was injected via a variable (Day 2). |
+| `load_balancer_id` | The OCID of the Load Balancer created in this execution. Returns `null` if `create_lb` is `false`. |
+| `load_balancer_ip_addresses` | A list of all IPs (Public or Private) allocated to the Load Balancer. |
+| `load_balancer_state` | The current state of the Load Balancer (e.g., `ACTIVE`). |
+| `backend_set_active_name` | Returns the name of the Backend Set being used in the current execution (newly created or injected). |
+| `backend_ip_address` | The IP address of the backend server added to the Backend Set in this execution. |
+| `backend_port` | The port of the backend server configured in this execution. |
+| `listener_name` | The name of the Listener created in this execution. |
+| `certificate_name` | The name of the SSL Certificate generated and associated with the Load Balancer. |
+
+
+```
+
+module "oci_load_balancer" {
+  source = "path/oci-module-loadbalance"
+
+  create_lb = true
+  
+  compartment_id                                   = "ocid1.compartment.oc1..exemplo"
+  load_balancer_display_name                       = "my-lb-production"
+  load_balancer_subnet_ids                         = ["ocid1.subnet.oc1..exemplo1", "ocid1.subnet.oc1..exemplo2"]
+  load_balancer_shape_details_minimum_bandwidth_in_mbps = 10
+  load_balancer_shape_details_maximum_bandwidth_in_mbps = 100
+}
+
+module "oci_lb_routing" {
+  source = "path/oci-module-loadbalance"
+
+  create_lb          = false
+  create_backend_set = true
+  create_backend     = true
+  create_listener    = true
+
+  load_balancer_id = module.oci_load_balancer.load_balancer_active_id
+
+  backend_set_name                    = "bks-app-web"
+  backend_set_policy                  = "ROUND_ROBIN"
+  backend_set_health_checker_protocol = "HTTP"
+  backend_set_health_checker_port     = 80
+  backend_set_health_checker_url_path = "/health"
+
+  backend_ip_address = "10.0.0.15"
+  backend_port       = 80
+
+  listener_name     = "listener-http-80"
+  listener_port     = 80
+  listener_protocol = "HTTP"
+}
